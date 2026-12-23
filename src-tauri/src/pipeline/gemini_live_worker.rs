@@ -1,19 +1,25 @@
-//! Voice worker for the Gemini Live engine. It streams each enabled audio source to its own
-//! Gemini Live session and turns the results into transcript lines for the HUD.
+//! One streaming speech session per enabled audio source with independent speaker labels.
 
 use super::{NEXT_TRANSCRIPT_TURN, TranscriptEventPayload, now_ms, speaker_label};
 use crate::platform::traits::{AudioChunk, AudioSourceKind};
 use crate::stt::gemini_live::{self, GeminiLiveConfig, LiveEvent, LiveInput};
+use crate::stt::openai_live;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tracing::warn;
 
-/// Longest wait for the last Gemini Live words after a stop request.
-const GEMINI_LIVE_STOP_WAIT: Duration = Duration::from_secs(5);
+#[derive(Clone)]
+pub enum LiveConfig {
+    Gemini(GeminiLiveConfig),
+    OpenAI(openai_live::Config),
+}
 
-/// Output of the Gemini Live voice worker. The caller maps it to HUD events.
+/// Longest wait for the last words after a stop request.
+const LIVE_STOP_WAIT: Duration = Duration::from_secs(5);
+
+/// Output of the live voice worker. The caller maps it to HUD events.
 #[derive(Debug)]
 pub enum VoiceUpdate {
     Line(TranscriptEventPayload),
@@ -39,11 +45,11 @@ impl Drop for Sessions {
     }
 }
 
-/// Streams each enabled audio source to its own Gemini Live session, so the speaker label stays
+/// Streams each enabled audio source to its own live session, so the speaker label stays
 /// correct, and forwards captions and finished turns. A fatal session error (bad key, unknown
 /// model, quota) stops the capture at once, so the microphone does not stay open.
-pub async fn run_gemini_live_worker<E, S>(
-    config: GeminiLiveConfig,
+pub async fn run_live_worker<E, S>(
+    config: LiveConfig,
     sources: Vec<AudioSourceKind>,
     mut rx: mpsc::UnboundedReceiver<AudioChunk>,
     mut err_rx: mpsc::UnboundedReceiver<(AudioSourceKind, String)>,
@@ -62,13 +68,16 @@ pub async fn run_gemini_live_worker<E, S>(
     for source in sources {
         let (input_tx, input_rx) = mpsc::unbounded_channel::<LiveInput>();
         let events = event_tx.clone();
-        sessions.tasks.push(tokio::spawn(gemini_live::run_stream(
-            config.clone(),
-            input_rx,
-            move |event| {
+        let config = config.clone();
+        sessions.tasks.push(tokio::spawn(async move {
+            let forward = move |event| {
                 let _ = events.send((source, event));
-            },
-        )));
+            };
+            match config {
+                LiveConfig::Gemini(cfg) => gemini_live::run_stream(cfg, input_rx, forward).await,
+                LiveConfig::OpenAI(cfg) => openai_live::run_stream(cfg, input_rx, forward).await,
+            }
+        }));
         sessions.inputs.push((source, input_tx));
     }
     drop(event_tx);
@@ -122,11 +131,11 @@ pub async fn run_gemini_live_worker<E, S>(
     for (_, input) in inputs.drain(..) {
         let _ = input.send(LiveInput::Finish);
     }
-    let deadline = tokio::time::Instant::now() + GEMINI_LIVE_STOP_WAIT;
+    let deadline = tokio::time::Instant::now() + LIVE_STOP_WAIT;
     while let Ok(Some((source, event))) = tokio::time::timeout_at(deadline, event_rx.recv()).await {
         match event {
             LiveEvent::Fatal(message) => {
-                warn!(error = %message, "Gemini Live session failed while stopping");
+                warn!(error = %message, "Live session failed while stopping");
             }
             event => emit_live_line(&mut emit, source, event),
         }
@@ -221,8 +230,8 @@ mod tests {
         let sink = Arc::clone(&updates);
         let capture_stopped = Arc::new(AtomicBool::new(false));
         let stop_flag = Arc::clone(&capture_stopped);
-        let worker = tokio::spawn(run_gemini_live_worker(
-            test_config(endpoint),
+        let worker = tokio::spawn(run_live_worker(
+            LiveConfig::Gemini(test_config(endpoint)),
             vec![AudioSourceKind::Loopback],
             audio_rx,
             err_rx,

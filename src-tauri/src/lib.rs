@@ -126,6 +126,7 @@ fn key_presence_map() -> HashMap<String, bool> {
             secrets::load_api_key(provider).is_some(),
         );
     }
+    map.insert("openai_live".into(), stt::openai_live::configured());
     map
 }
 
@@ -1836,6 +1837,7 @@ fn register_global_shortcuts(app: &AppHandle) {
 }
 
 pub fn run() {
+    stt::openai_live::init_credential();
     let env_filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| "opencluely=info".into());
     tracing_subscriber::registry()
@@ -1909,9 +1911,6 @@ pub fn run() {
                 let current = st.settings.lock().map(|s| s.clone()).unwrap_or_default();
                 st.coordinator
                     .ensure_startup_surfaces(&startup_handle, &current);
-
-                tokio::time::sleep(std::time::Duration::from_millis(1600)).await;
-                let _ = st.updater.check_for_update(&startup_handle, true).await;
             });
             let whisper_idle = Arc::clone(&app.state::<AppState>().pipeline.whisper);
             tauri::async_runtime::spawn(async move {

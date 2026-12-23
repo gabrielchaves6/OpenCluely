@@ -36,6 +36,16 @@ pub enum SttEngineMode {
     AzureRest,
     /// Real-time streaming transcription through the Gemini Live API.
     GeminiLive,
+    OpenaiLive,
+}
+
+#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum OpenaiDelay {
+    Low,
+    Medium,
+    #[default]
+    High,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -81,6 +91,8 @@ pub struct AppSettings {
     /// Live API model for the Gemini Live voice engine.
     #[serde(default = "default_gemini_live_model")]
     pub gemini_live_model: String,
+    #[serde(default)]
+    pub openai_delay: OpenaiDelay,
     pub whisper_language: String,
     pub vad_silence_ms: u32,
     /// Transcribe speech while it is spoken, for live captions. Off: each utterance is
@@ -107,6 +119,7 @@ impl AppSettings {
     pub fn listener_settings_differ(&self, other: &AppSettings) -> bool {
         self.stt_engine != other.stt_engine
             || self.whisper_model != other.whisper_model
+            || self.openai_delay != other.openai_delay
             || self.gemini_live_model != other.gemini_live_model
             || self.whisper_language != other.whisper_language
             || self.audio_source_mode != other.audio_source_mode
@@ -124,6 +137,7 @@ impl Default for AppSettings {
             stt_engine: SttEngineMode::LocalWhisper,
             whisper_model: WhisperModelId::SmallQ5,
             gemini_live_model: default_gemini_live_model(),
+            openai_delay: OpenaiDelay::default(),
             whisper_language: "en".to_string(),
             vad_silence_ms: 1800,
             live_captions: true,

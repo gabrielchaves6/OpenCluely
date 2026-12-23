@@ -33,9 +33,7 @@ use crate::platform::windows::{
     ocr::WindowsOcrEngine as PlatformOcrEngine,
 };
 #[cfg(any(target_os = "windows", target_os = "macos"))]
-use crate::stt::gemini_live::GeminiLiveConfig;
-#[cfg(any(target_os = "windows", target_os = "macos"))]
-use gemini_live_worker::{VoiceUpdate, run_gemini_live_worker};
+use gemini_live_worker::{VoiceUpdate, run_live_worker};
 
 const MAX_HISTORY_MESSAGES: usize = 30;
 const MAX_DROPPED_TEXT_BYTES: u64 = 512 * 1024;
@@ -260,11 +258,14 @@ impl PipelineRuntime {
             _ => {}
         }
 
-        // Gemini Live streams with the same key as the Gemini AI route.
-        let gemini_live_key = match settings.stt_engine {
-            SttEngineMode::GeminiLive => Some(secrets::load_api_key("gemini").ok_or_else(|| {
+        let live_config = match settings.stt_engine {
+            SttEngineMode::OpenaiLive => Some(gemini_live_worker::LiveConfig::OpenAI(
+                crate::stt::openai_live::Config::new(&settings, &self.models_dir)?,
+            )),
+            SttEngineMode::GeminiLive => Some(gemini_live_worker::LiveConfig::Gemini(
+                crate::stt::gemini_live::GeminiLiveConfig::from_settings(secrets::load_api_key("gemini").ok_or_else(|| {
                 "Gemini Live needs a Gemini API key in Settings -> AI Models (or switch to Offline Voice).".to_string()
-            })?),
+            })?, &settings))),
             _ => None,
         };
 
@@ -281,8 +282,7 @@ impl PipelineRuntime {
             };
             capture.start(mic_on, loopback_on)?;
 
-            if let Some(api_key) = gemini_live_key {
-                let config = GeminiLiveConfig::from_settings(api_key, &settings);
+            if let Some(config) = live_config {
                 let sources = [
                     (mic_on, AudioSourceKind::Microphone),
                     (loopback_on, AudioSourceKind::Loopback),
@@ -307,7 +307,7 @@ impl PipelineRuntime {
                         let _ = worker_capture.stop();
                     });
                 };
-                let task = tauri::async_runtime::spawn(run_gemini_live_worker(
+                let task = tauri::async_runtime::spawn(run_live_worker(
                     config,
                     sources,
                     rx,
@@ -475,7 +475,7 @@ impl PipelineRuntime {
 
         #[cfg(not(any(target_os = "windows", target_os = "macos")))]
         {
-            let _ = (app, settings, gemini_live_key);
+            let _ = (app, settings, live_config);
             Err("Audio capture implemented on Windows and macOS".to_string())
         }
     }
@@ -827,8 +827,8 @@ async fn transcribe_turn(
             )
             .await
         }
-        SttEngineMode::GeminiLive => Err(
-            "Gemini Live streams audio in its own worker and does not transcribe single turns"
+        SttEngineMode::GeminiLive | SttEngineMode::OpenaiLive => Err(
+            "This engine streams audio in its own worker and does not transcribe single turns"
                 .to_string(),
         ),
     }
